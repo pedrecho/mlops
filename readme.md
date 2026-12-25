@@ -21,30 +21,42 @@
 ![](img/arch.png)
 
 
-### Как запустить
-1. Клонируйте репозиторий:
-```bash
-git clone https://github.com/labintsev/mlops.git
+## Локальный запуск
+
+Из корня клонированного проекта создайте окружение Python 3.12.
+Команды для PowerShell
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-2. Создайте venv и установите зависимости:
-```bash
-python -m venv venv
-venv/Scripts/activate
-pip install -r requirements.txt
-```
+Задайте собственный `APP_TOKEN` в локальном `.env`. Переменные окружения
+имеют приоритет. Для проверки интерфейса без реестра выполните
+`python service/app.py -m baseline_const`. Для реальной оценки подготовьте
+данные и обучите модель по инструкциям ниже, затем запустите
+`python service/app.py -m mlflow_champion`.
 
-4. Запустите сервис (модель по умолчанию берётся из `MODEL_NAME` в `.env`)
+Откройте [форму](http://127.0.0.1:5500/) и введите токен.
+[Дашборд](http://127.0.0.1:5500/dashboard) показывает последние 100 запросов.
+Журнал SQLite хранится в `service/predictions.db`. Код 400 означает ошибку
+входных параметров, 503 — недоступность модели. Задержка включает загрузку
+модели при первом запросе. Сдвиг средней площади рассчитывается для активной
+версии при наличии эталона из MLflow. Он не измеряет точность прогнозов.
+
+### Проверки и доставка
+
 ```sh
-python service/app.py
-# или с явным указанием модели из service/predict.py
-python service/app.py -m baseline_const
+ruff check .
+python -m pytest -q
 ```
-Веб приложение доступно по ссылке `http://127.0.0.1:5000`
-API endpoint доступен  по ссылке `http://127.0.0.1:5000/api/numbers`
 
-Чтобы добавить новую модель, объявите функцию `def my_model(X): ...` в `service/predict.py`
-и зарегистрируйте её в словаре `MODELS` — после этого её можно выбрать через `-m` / `MODEL_NAME`.
+GitHub Actions выполняет проверки в Python 3.12 без работающих MLflow,
+Ollama и доступа к XLSX. После успешной проверки push в main публикует
+ZIP исходников среди артефактов запуска. Установка сервиса и выбор
+проверенной модели выполняются локально. Автодеплоя в облако нет.
 
 ## Данные и DVC
 
