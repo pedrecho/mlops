@@ -46,16 +46,34 @@ API endpoint доступен  по ссылке `http://127.0.0.1:5000/api/numb
 Чтобы добавить новую модель, объявите функцию `def my_model(X): ...` в `service/predict.py`
 и зарегистрируйте её в словаре `MODELS` — после этого её можно выбрать через `-m` / `MODEL_NAME`.
 
-## Сбор данных
-Для сбора данных используем [Instant data scraper](https://chromewebstore.google.com/detail/instant-data-scraper/ofaokhiedipichpaobibbnahnkdoiiah?pli=1)
+## Данные и DVC
 
+Исходный снимок содержит пять [выгрузок Домклик](https://drive.google.com/drive/folders/1b89ehS-koV4PfqvrzQjsn67-dssi-3CM).
+DVC уже инициализирован. Выберите каталог **вне** репозитория один раз на машине.
+Локальный путь останется в `.dvc/config.local`.
 
-### Признаки
-Используемые данные включают следующие характеристики:
-* Площадь жилья
-* Количество комнат
-* Этаж квартиры
-* Этажей в доме
+```sh
+dvc remote add --local -d course ../mlops-dvc-store
+```
+
+Если хранилище пустое, поместите в `data/` файлы `domclick (2).xlsx`,
+`domclick (3).xlsx`, `domclick (20).xlsx`, `domclick (21).xlsx` и `domclick (22).xlsx`
+под исходными именами. Проверьте снимок через `dvc status data.dvc`.
+При совпадении выполните `dvc add data` и `dvc push data.dvc`.
+Для готового хранилища достаточно следующих команд.
+
+```sh
+dvc pull data.dvc
+dvc repro
+dvc status
+```
+
+Этап `prepare` читает поля по заголовкам, проверяет площадь, комнатность,
+этаж, этажность, адрес и цену. В `features/raw_features.csv` сохраняются
+исходные строки, в `features/train_features.csv` — одна валидная строка
+на ID с семью признаками. Адрес нужен для разделения по домам.
+После изменения выгрузок повторите `dvc add data`, `dvc repro`, `dvc push data.dvc`.
+Сохраняйте в Git обновлённые `data.dvc` и `dvc.lock`.
 
 ### RAG-чат по описаниям объявлений (Ollama + Haystack + sqlite-vec)
 Сервис умеет подбирать квартиры по текстовому описанию с помощью локальной LLM.

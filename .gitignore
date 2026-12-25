@@ -6,3 +6,7 @@ features/
 mlruns/
 *.db
 mlartifacts/
+.env
+.venv/
+venv/
+*.db-*

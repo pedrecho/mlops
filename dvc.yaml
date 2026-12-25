@@ -1,0 +1,13 @@
+stages:
+  prepare:
+    cmd: python preprocess.py
+    deps:
+      - data
+      - listings.py
+      - preprocess.py
+      - service/features.py
+    outs:
+      - features/raw_features.csv:
+          cache: false
+      - features/train_features.csv:
+          cache: false
