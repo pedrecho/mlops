@@ -2,102 +2,81 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <title>Логи предсказаний модели (SQLite)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мониторинг прогнозов</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; background: #f6f8fa; color: #24292f; }
-    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-    .cards { display: flex; gap: 16px; margin-bottom: 20px; }
-    .card { background: #fff; padding: 14px 20px; border-radius: 8px; border: 1px solid #d0d7de; min-width: 160px; }
-    .card .label { font-size: 12px; color: #57606a; }
-    .card .val { font-size: 22px; font-weight: 600; margin-top: 4px; }
-    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; border: 1px solid #d0d7de; font-size: 13px; }
-    th, td { padding: 10px 12px; border-bottom: 1px solid #d0d7de; text-align: left; vertical-align: top; }
-    th { background: #f0f3f6; font-weight: 600; }
-    .badge-ok { background: #dafbe1; color: #116329; padding: 2px 8px; border-radius: 12px; font-weight: 500; }
-    .badge-err { background: #ffebe9; color: #82071e; padding: 2px 8px; border-radius: 12px; font-weight: 500; }
-    .price { font-weight: 700; font-size: 14px; color: #0969da; white-space: nowrap; }
-    code { background: #f6f8fa; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
-    .btn { background: #0969da; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; cursor: pointer; text-decoration: none; font-size: 13px; }
+    * { box-sizing: border-box }
+    body { font: 15px/1.5 system-ui, sans-serif; color: #182b3e; background: #f4f7fa; margin: 0 }
+    main { max-width: 1280px; margin: 0 auto; padding: 32px 4% }
+    header, nav { display:flex; gap:20px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+    h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); letter-spacing: -.03em }
+    h2 { font-size: 19px; margin: 32px 0 12px }
+    p, dt, small { color:#53667b; margin: 5px 0 }
+    a, summary { color:#095dae; cursor:pointer }
+    dl { display:grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:26px 0 0 }
+    dl div, section { background:white; border: 1px solid #dce4ec; border-radius:12px; overflow:auto }
+    dl div { padding:14px 18px }
+    dd { font-weight:650; font-size:22px; margin:0; font-variant-numeric:tabular-nums }
+    table { border-collapse:collapse; width:100%; font-size:14px; font-variant-numeric:tabular-nums }
+    th, td { padding:13px 15px; border-bottom:1px solid #e6ecf2; text-align:left; vertical-align:top }
+    th { background:#e9eff6; color:#4b5e71; font-size:13px }
+    time, strong { white-space:nowrap }
+    details { margin-top:4px; font-size:13px }
+    code { display:block; white-space:pre-wrap; overflow-wrap:anywhere; max-width:350px }
+    .ok { color:#00634c }
+    .error { color:#ad2c20 }
   </style>
 </head>
 <body>
-  <div class="header">
+<main>
+  <header>
     <div>
-      <h2 style="margin:0;">Дашборд логов модели</h2>
-      <div style="color:#57606a; font-size:13px;">БД: <code>{{ db_path }}</code> | Активная модель: <b>{{ active_model }}</b></div>
+      <h1>Мониторинг прогнозов</h1>
+      <p>Активная модель · <b>{{ active_model }}</b></p>
     </div>
-    <div>
-      <a href="/dashboard" class="btn">Обновить</a>
-      <a href="/" class="btn" style="background:#57606a;">На главную</a>
-    </div>
-  </div>
-
-  <div class="cards">
-    <div class="card">
-      <div class="label">Всего запросов в БД</div>
-      <div class="val">{{ stats.total }}</div>
-    </div>
-    <div class="card">
-      <div class="label">Успешных предсказаний</div>
-      <div class="val" style="color:#116329;">{{ stats.ok_count }}</div>
-    </div>
-    <div class="card">
-      <div class="label">Средняя предсказанная цена</div>
-      <div class="val">{{ "{:,.0f}".format(stats.avg_price).replace(",", " ") }} ₽</div>
-    </div>
-  </div>
-
-  <table>
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Время</th>
-        <th>Модель</th>
-        <th>Статус</th>
-        <th>Вход (сырой запрос)</th>
-        <th>Фичи на входе модели</th>
-        <th>Выход модели</th>
-      </tr>
-    </thead>
-    <tbody>
+    <nav><a href="/">Оценить квартиру</a><a href="/dashboard">Обновить</a></nav>
+  </header>
+  <dl>
+    <div><dt>Успешные запросы</dt><dd>{{ stats.ok_count }} из {{ stats.total }}</dd></div>
+    <div><dt>Средняя цена</dt><dd>{{ "{:,.0f} ₽".format(stats.avg_price).replace(",", " ") if stats.avg_price is not none else "—" }}</dd></div>
+    <div><dt>Задержка p95</dt><dd>{{ "%.1f мс"|format(stats.p95) if stats.p95 is not none else "—" }}</dd></div>
+    <div><dt>Ответы 5xx</dt><dd>{{ "%.1f %%"|format(stats.error_pct) if stats.error_pct is not none else "—" }}</dd></div>
+    <div><dt>Сдвиг площади</dt><dd>{{ "%+.1f %%"|format(stats.area_delta) if stats.area_delta is not none else "—" }}</dd></div>
+  </dl>
+  <p><small>Показаны последние 100 запросов. Изменение средней площади рассчитано относительно
+    обучения активной модели. Подходящих прогнозов — {{ stats.area_count }}.</small></p>
+  <h2>История запросов</h2>
+  <section>
+    <table>
+      <thead><tr>
+        <th>Время</th><th>Модель</th><th>Входные данные</th><th>Статус</th><th>Задержка</th><th>Результат</th>
+      </tr></thead>
+      <tbody>
       {% for r in records %}
-      <tr>
-        <td style="color:#57606a;">{{ r.id }}</td>
-        <td style="white-space:nowrap;">{{ r.timestamp }}</td>
-        <td><code>{{ r.model }}</code></td>
-        <td>
-          {% if r.status == "success" %}
-            <span class="badge-ok">OK</span>
-          {% else %}
-            <span class="badge-err">ERROR</span>
-          {% endif %}
-        </td>
-        <td><code>{{ r.raw_input }}</code></td>
-        <td>
-          {% if r.features %}
-            {% for k, v in r.features.items() %}
-              <div><b>{{ k }}:</b> {{ v }}</div>
-            {% endfor %}
-          {% else %}
-            —
-          {% endif %}
-        </td>
-        <td>
-          {% if r.prediction is not none %}
-            <span class="price">{{ "{:,.0f}".format(r.prediction).replace(",", " ") }} ₽</span>
-          {% else %}
-            <span style="color:#82071e;">{{ r.error }}</span>
-          {% endif %}
-        </td>
-      </tr>
+        <tr>
+          <td><time>{{ r.timestamp }}</time></td>
+          <td>{{ r.model }}</td>
+          <td>
+            {% if r.features %}
+              {{ r.features.total_meters }} м² · {{ r.raw_input.rooms }} комн. · {{ r.raw_input.floor }}/{{ r.raw_input.total_floors }} эт.
+            {% endif %}
+            <details><summary>Запрос и признаки</summary>
+              <code>{{ r.raw_input|tojson(indent=2) }}</code>
+              {% if r.features %}<code>{{ r.features|tojson(indent=2) }}</code>{% endif %}
+            </details>
+          </td>
+          <td class="{{ 'ok' if r.status == 'success' else 'error' }}">{{ r.http_status or r.status }}</td>
+          <td>{{ "%.1f мс"|format(r.latency_ms) if r.latency_ms is not none else "—" }}</td>
+          <td>{% if r.prediction is not none %}
+            <strong>{{ "{:,.0f}".format(r.prediction).replace(",", " ") }} ₽</strong>
+          {% else %}<span class="error">{{ r.error }}</span>{% endif %}</td>
+        </tr>
       {% else %}
-      <tr>
-        <td colspan="7" style="text-align:center; padding:24px; color:#57606a;">
-          Логов пока нет. Отправьте хотя бы один запрос на <code>/api/numbers</code>.
-        </td>
-      </tr>
+        <tr><td colspan="6">Запросов пока нет. Отправьте параметры квартиры с главной страницы.</td></tr>
       {% endfor %}
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </section>
+</main>
 </body>
 </html>

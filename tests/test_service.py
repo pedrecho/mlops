@@ -43,9 +43,9 @@ def client(tmp_path, monkeypatch):
         df = pd.DataFrame(X, columns=prediction_models.FEATURES)
         return reg.predict(df)
 
-    flask_app.app.config["predictor"] = test_predictor
-    flask_app.app.config["model_name"] = "ci_ridge_model"
-    flask_app.app.config["TESTING"] = True
+    monkeypatch.setitem(flask_app.app.config, "predictor", test_predictor)
+    monkeypatch.setitem(flask_app.app.config, "model_name", "ci_ridge_model")
+    monkeypatch.setitem(flask_app.app.config, "TESTING", True)
 
     with flask_app.app.test_client() as test_client:
         yield test_client
@@ -233,3 +233,37 @@ def test_rag_engine_reports_index_not_built(tmp_path, monkeypatch):
         engine.ask("квартира")
 
     assert "extract_descriptions.py" in str(excinfo.value)
+
+
+def test_dashboard_distinguishes_invalid_inputs_and_model_failures(client, monkeypatch):
+    headers = {"Authorization": "Bearer test-ci-token"}
+    payload = {"area": 60, "rooms": 4, "floor": 2, "total_floors": 5, "token": "private"}
+    model = flask_app.app.config["predictor"]
+    model.version = "test v2"
+    model.mean_area = 50
+    assert client.get("/dashboard").status_code == 200
+    assert client.post("/api/numbers", json=payload, headers=headers).status_code == 200
+    bad = client.post("/api/numbers", json={**payload, "floor": 6}, headers=headers)
+    assert bad.status_code == 400
+    assert client.post("/api/numbers", json=[], headers=headers).status_code == 400
+
+    def unavailable(name):
+        raise RuntimeError("internal detail")
+
+    monkeypatch.setitem(flask_app.app.config, "predictor", None)
+    monkeypatch.setattr(prediction_models, "get_predictor", unavailable)
+    failure = client.post("/api/numbers", json=payload, headers=headers)
+    assert failure.status_code == 503
+    assert "internal detail" not in failure.text
+    monkeypatch.setitem(flask_app.app.config, "predictor", model)
+    rows, stats = flask_app.get_dashboard_data()
+    assert [row["http_status"] for row in rows] == [503, 400, 400, 200]
+    assert rows[-1]["features"]["rooms_3"] == 1
+    assert stats["area_delta"] == pytest.approx(20)
+    assert stats["error_pct"] == 25
+    assert stats["p95"] == max(row["latency_ms"] for row in rows)
+    assert flask_app.get_dashboard_data(limit=1)[1]["error_pct"] == 100
+    page = client.get("/dashboard")
+    assert page.status_code == 200
+    assert "private" not in page.text and "internal detail" not in page.text
+    assert "+20.0 %" in page.text and "test v2" in page.text

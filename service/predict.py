@@ -18,18 +18,14 @@ import dotenv
 import joblib
 import pandas as pd
 
+if __package__:
+    from .features import FEATURES
+else:
+    from features import FEATURES
+
+dotenv.load_dotenv()
 dotenv.load_dotenv('.env.example')
 logger = logging.getLogger(__name__)
-
-FEATURES = (
-    "total_meters",
-    "floors_count",
-    "rooms_1",
-    "rooms_2",
-    "rooms_3",
-    "first_floor",
-    "last_floor",
-)
 
 
 def baseline_const():
@@ -37,14 +33,6 @@ def baseline_const():
         return [10_000_000 for _ in X]
     return const_predictor
 
-
-def lin_reg(X):
-    raise NotImplementedError("lin_reg ещё не обучена")
-
-
-# ---------------------------------------------------------------------------
-# Загрузка champion-модели
-# ---------------------------------------------------------------------------
 
 CHAMPION_TAG = os.getenv("CHAMPION_TAG", "champion")
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI")
@@ -71,7 +59,7 @@ def _load_champion_from_mlflow():
     # 1. Сначала проверяем алиас (например, models:/LinReg@champion)
     try:
         mv = client.get_model_version_by_alias(MLFLOW_MODEL_NAME, CHAMPION_TAG)
-        model_uri = f"models:/{MLFLOW_MODEL_NAME}@{CHAMPION_TAG}"
+        model_uri = f"models:/{MLFLOW_MODEL_NAME}/{mv.version}"
         logger.info("Найдена модель %s по алиасу @%s (v%s)", MLFLOW_MODEL_NAME, CHAMPION_TAG, mv.version)
     except MlflowException:
         pass
@@ -98,8 +86,8 @@ def _load_champion_from_mlflow():
             )
             return None
 
-        champion = max(champion_versions, key=lambda v: int(v.version))
-        model_uri = f"models:/{MLFLOW_MODEL_NAME}/{champion.version}"
+        mv = max(champion_versions, key=lambda v: int(v.version))
+        model_uri = f"models:/{MLFLOW_MODEL_NAME}/{mv.version}"
 
     logger.info("Загружаем champion-модель из MLflow: %s", model_uri)
     loaded = mlflow.pyfunc.load_model(model_uri)
@@ -117,7 +105,14 @@ def _load_champion_from_mlflow():
 
         return loaded.predict(df)
 
+    predictor.version = f"{MLFLOW_MODEL_NAME} v{mv.version}"
+    try:
+        reference = mlflow.artifacts.load_dict(f"runs:/{mv.run_id}/reference.json")
+        predictor.mean_area = float(reference["mean_area"])
+    except (MlflowException, KeyError, ValueError, OSError):
+        logger.warning("Для модели %s нет эталона площади", predictor.version)
     return predictor
+
 
 def _load_champion_from_file():
     """Fallback: ищет локальный .pkl champion-модели."""
@@ -134,12 +129,19 @@ def _load_champion_from_file():
 
 
 def mlflow_champion():
-    predictor = _load_champion_from_mlflow() or _load_champion_from_file()
+    try:
+        predictor = _load_champion_from_mlflow()
+    except Exception:
+        logger.warning("Не удалось прочитать реестр MLflow", exc_info=True)
+        predictor = None
+    if predictor is None:
+        predictor = _load_champion_from_file()
     if predictor is None:
         raise RuntimeError(
             "Не удалось загрузить champion-модель из MLflow или файла"
         )
     return predictor
+
 
 # ---------------------------------------------------------------------------
 # Публичный API
@@ -147,16 +149,12 @@ def mlflow_champion():
 
 MODELS = {
     "baseline_const": baseline_const,
-    "lin_reg": lin_reg,
     "mlflow_champion": mlflow_champion
 }
 
+
 def get_predictor(name):
-    """Возвращает предиктор по имени модели.
-    """
-    if name in MODELS:
-        model_loader = MODELS[name]
-        model = model_loader()
-        return model
-    else:
-        raise RuntimeError("Predictor name is not allowed")
+    """Загружает один из зарегистрированных предикторов."""
+    if name not in MODELS:
+        raise ValueError(f"Неизвестная модель: {name}")
+    return MODELS[name]()
