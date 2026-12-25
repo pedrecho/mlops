@@ -13,20 +13,25 @@ extract_descriptions.py — извлекает описания объявлен
 """
 
 import argparse
-import glob
 import logging
 import logging.handlers
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
 
 from listings import read_listings
 from service import vector_store
 
 logger = logging.getLogger("extract_descriptions")
 
-DEFAULT_DB_PATH = "features/listings.db"
+load_dotenv()
+load_dotenv(".env.example")
+DEFAULT_DB_PATH = os.getenv("LISTINGS_DB_PATH", vector_store.DEFAULT_DB_PATH)
 DEFAULT_LOG_FILE = os.path.join("logs", "extract_descriptions.log")
 
 
@@ -74,44 +79,53 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 def save_listings(listings: list[dict], db_path: str) -> int:
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn, conn:
         init_db(conn)
-        conn.executemany(
-            """
-            INSERT INTO listing_descriptions
-                (id, url, description, rooms, area, floor, total_floors, price,
-                 address, metro, source_file, updated_at)
-            VALUES
-                (:id, :url, :description, :rooms, :area, :floor, :total_floors, :price,
-                 :address, :metro, :source_file, :updated_at)
-            ON CONFLICT(id) DO UPDATE SET
-                url = excluded.url,
-                description = excluded.description,
-                rooms = excluded.rooms,
-                area = excluded.area,
-                floor = excluded.floor,
-                total_floors = excluded.total_floors,
-                price = excluded.price,
-                address = excluded.address,
-                metro = excluded.metro,
-                source_file = excluded.source_file,
-                updated_at = excluded.updated_at
-            """,
-            [{**item, "updated_at": now} for item in listings],
-        )
-        conn.commit()
+        _upsert(conn, listings)
     return len(listings)
+
+
+def _upsert(conn, listings):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.executemany(
+        """
+        INSERT INTO listing_descriptions
+            (id, url, description, rooms, area, floor, total_floors, price,
+             address, metro, source_file, updated_at)
+        VALUES
+            (:id, :url, :description, :rooms, :area, :floor, :total_floors, :price,
+             :address, :metro, :source_file, :updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+            url = excluded.url,
+            description = excluded.description,
+            rooms = excluded.rooms,
+            area = excluded.area,
+            floor = excluded.floor,
+            total_floors = excluded.total_floors,
+            price = excluded.price,
+            address = excluded.address,
+            metro = excluded.metro,
+            source_file = excluded.source_file,
+            updated_at = excluded.updated_at
+        """,
+        [{**item, "updated_at": now} for item in listings],
+    )
 
 
 def index_embeddings(listings: list[dict], db_path: str, embed_model: str, ollama_url: str | None) -> dict:
     """Считает эмбеддинги описаний и записывает их в векторную базу sqlite-vec."""
     documents = [{"id": item["id"], "text": vector_store.build_content(item)} for item in listings]
-    conn = vector_store.connect(db_path)
-    try:
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    with closing(vector_store.connect(db_path)) as conn, conn:
+        init_db(conn)
+        # Публикуем карточки и векторы одной транзакцией, включая удалённые объявления.
+        _upsert(conn, listings)
+        conn.execute("CREATE TEMP TABLE current_ids (id TEXT PRIMARY KEY)")
+        conn.executemany("INSERT INTO current_ids VALUES (?)", [(item["id"],) for item in listings])
+        conn.execute("DELETE FROM listing_descriptions WHERE id NOT IN (SELECT id FROM current_ids)")
         return vector_store.index_documents(conn, documents, model=embed_model, ollama_url=ollama_url)
-    finally:
-        conn.close()
 
 
 def main(
@@ -130,20 +144,15 @@ def main(
     embed_model = embed_model or os.getenv("OLLAMA_EMBED_MODEL", vector_store.DEFAULT_EMBED_MODEL)
     ollama_url = ollama_url or os.getenv("OLLAMA_URL", vector_store.DEFAULT_OLLAMA_URL)
 
-    files = sorted(glob.glob(os.path.join(data_dir, "*.xls*")))
+    files = sorted(p for p in Path(data_dir).glob("*.xlsx") if not p.name.startswith("~$"))
     if not files:
-        logger.warning("В папке '%s' не найдено Excel-файлов.", data_dir)
-        return
+        raise FileNotFoundError(f"В папке {data_dir} нет выгрузок XLSX")
 
     # Дубли по id между файлами схлопываем, оставляя самое длинное описание
     unique: dict[str, dict] = {}
     for path in files:
         logger.info("Обработка: %s", path)
-        try:
-            listings = extract_listings_from_file(path)
-        except Exception as exc:
-            logger.exception("Ошибка чтения %s: %s", path, exc)
-            continue
+        listings = extract_listings_from_file(path)
         logger.info("  → найдено описаний: %d", len(listings))
         for item in listings:
             current = unique.get(item["id"])
@@ -151,11 +160,7 @@ def main(
                 unique[item["id"]] = item
 
     if not unique:
-        logger.warning("Не удалось извлечь описания.")
-        return
-
-    saved = save_listings(list(unique.values()), db_path)
-    logger.info("Сохранено %d уникальных описаний в '%s'", saved, db_path)
+        raise ValueError("Выгрузки не содержат описаний, прежний индекс сохранён")
 
     stats = index_embeddings(list(unique.values()), db_path, embed_model, ollama_url)
     logger.info(

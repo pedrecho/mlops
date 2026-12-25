@@ -73,10 +73,9 @@ try:
         from . import llm_chat
     else:
         import llm_chat
-    LLM_IMPORT_ERROR = None
-except ImportError as exc:
+except ImportError:
+    app.logger.warning("Поиск по описаниям недоступен", exc_info=True)
     llm_chat = None
-    LLM_IMPORT_ERROR = str(exc)
 
 MODEL_NAME = config.get("MODEL_NAME", "baseline_const")
 DB_PATH = config.get("PREDICTIONS_DB_PATH", "service/predictions.db")
@@ -226,24 +225,29 @@ def process_numbers():
 @auth.login_required
 def chat():
     """RAG-чат: подбор квартир по описанию объявлений (Ollama + Haystack)."""
-    data = request.get_json(silent=True) or {}
-    question = str(data.get("question") or data.get("message") or "").strip()
-
-    if not question:
-        return {"status": "error", "data": "Пустой вопрос"}, 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"status": "error", "data": "Ожидается объект JSON"}, 400
+    question = data.get("question") or data.get("message")
+    if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1000:
+        return {"status": "error", "data": "Введите вопрос от 1 до 1000 символов"}, 400
+    question = question.strip()
+    limit = data.get("max_price")
+    if limit is not None and (type(limit) is not int or not 0 < limit < 2**63):
+        return {"status": "error", "data": "Бюджет задаётся целым числом рублей больше нуля"}, 400
     if llm_chat is None:
-        return {"status": "error", "data": f"RAG-модуль недоступен: {LLM_IMPORT_ERROR}"}, 503
+        return {"status": "error", "data": "Модуль поиска недоступен"}, 503
 
     try:
-        result = llm_chat.ask(question)
+        result = llm_chat.ask(question, max_price=limit)
     except llm_chat.ChatError as exc:
-        app.logger.warning(f"Chat error: {exc}")
+        app.logger.warning("Ошибка чата: %s", exc)
         return {"status": "error", "data": str(exc)}, 503
-    except Exception as exc:
-        app.logger.exception("Chat failed")
-        return {"status": "error", "data": f"Ошибка чата: {exc}"}, 500
+    except Exception:
+        app.logger.exception("Ошибка чата")
+        return {"status": "error", "data": "Не удалось выполнить поиск"}, 500
 
-    app.logger.info(f"Chat question: {question} | docs: {len(result['documents'])}")
+    app.logger.info("Подбор квартир, найдено %d", len(result["documents"]))
     return {"status": "success", "data": result}
 
 
