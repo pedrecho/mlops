@@ -106,6 +106,10 @@ def test_chat_requires_auth_and_question(client):
         headers={"Authorization": "Bearer test-ci-token"},
     )
     assert resp_empty.status_code == 400
+    for invalid in (["текст"], {"question": 123}, {"question": "а" * 1001},
+                    {"question": "квартира", "max_price": -1}):
+        response = client.post("/api/chat", json=invalid, headers={"Authorization": "Bearer test-ci-token"})
+        assert response.status_code == 400
 
 
 def test_chat_returns_answer_and_documents(client, monkeypatch):
@@ -114,7 +118,7 @@ def test_chat_returns_answer_and_documents(client, monkeypatch):
         "answer": "Нашлась одна квартира.",
         "documents": [{"id": "1", "address": "Москва", "price": 10_000_000}],
     }
-    monkeypatch.setattr(flask_app.llm_chat, "ask", lambda question: fake_result)
+    monkeypatch.setattr(flask_app.llm_chat, "ask", lambda question, **kwargs: fake_result)
 
     resp = client.post(
         "/api/chat",
@@ -130,7 +134,7 @@ def test_chat_returns_answer_and_documents(client, monkeypatch):
 
 def test_chat_reports_rag_errors(client, monkeypatch):
     """Ошибки RAG-движка возвращаются как 503 с понятным текстом."""
-    def failing_ask(question):
+    def failing_ask(question, **kwargs):
         raise flask_app.llm_chat.ChatError("Ollama недоступна")
 
     monkeypatch.setattr(flask_app.llm_chat, "ask", failing_ask)
@@ -218,6 +222,11 @@ def test_rag_engine_searches_populated_index(tmp_path, monkeypatch):
     assert [doc["id"] for doc in result["documents"]] == ["1", "2"]
     assert result["documents"][0]["score"] > result["documents"][1]["score"]
     assert captured["documents"][0].content.startswith("Адрес: Москва, Парковая 1")
+
+    cheaper = engine.ask("рядом с парком", max_price=10_000_000)
+    assert [doc["id"] for doc in cheaper["documents"]] == ["2"]
+    assert len(captured["documents"]) == 1
+    assert engine.ask("парк", max_price=1)["documents"] == []
 
 
 def test_rag_engine_reports_index_not_built(tmp_path, monkeypatch):

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_DB_PATH = "features/listings.db"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
-DEFAULT_TOP_K = 5
+DEFAULT_TOP_K = 2
 
 EMBEDDINGS_TABLE = "listing_embeddings"
 STATE_TABLE = "listing_embedding_state"
@@ -79,7 +79,7 @@ def embed_texts(
     *,
     model: str,
     ollama_url: str | None = None,
-    batch_size: int = 32,
+    batch_size: int = 8,
 ) -> list[list[float]]:
     """Считает эмбеддинги текстов через Ollama батчами."""
     texts = list(texts)
@@ -88,7 +88,7 @@ def embed_texts(
 
     from ollama import Client
 
-    client = Client(host=ollama_url) if ollama_url else Client()
+    client = Client(host=ollama_url, timeout=180)
     vectors: list[list[float]] = []
     for start in range(0, len(texts), batch_size):
         batch = texts[start:start + batch_size]
@@ -122,7 +122,7 @@ def index_documents(
     *,
     model: str,
     ollama_url: str | None = None,
-    batch_size: int = 32,
+    batch_size: int = 8,
 ) -> dict[str, Any]:
     """
     Досчитывает эмбеддинги для новых/изменённых документов и удаляет устаревшие.
@@ -190,9 +190,9 @@ def index_documents(
             """,
             [(doc_id, hashes[doc_id], model, now) for doc_id, _ in pending],
         )
-        conn.commit()
         indexed = len(pending)
 
+    conn.commit()
     result = {
         "indexed": indexed,
         "skipped": len(docs) - indexed,
@@ -212,7 +212,12 @@ def index_documents(
     return result
 
 
-def search(conn: sqlite3.Connection, query_vector: Sequence[float], top_k: int = DEFAULT_TOP_K) -> list[dict]:
+def search(
+    conn: sqlite3.Connection,
+    query_vector: Sequence[float],
+    top_k: int = DEFAULT_TOP_K,
+    max_price: int | None = None,
+) -> list[dict]:
     """Ищет top_k ближайших объявлений KNN-запросом в sqlite-vec."""
     if not _table_exists(conn, EMBEDDINGS_TABLE):
         raise VectorStoreError(
@@ -227,6 +232,13 @@ def search(conn: sqlite3.Connection, query_vector: Sequence[float], top_k: int =
             "Проверьте OLLAMA_EMBED_MODEL и пересоберите индекс: python extract_descriptions.py"
         )
 
+    # Ограничиваем поиск до выбора K соседей, иначе дорогие варианты вытеснят подходящие.
+    params = [sqlite_vec.serialize_float32(list(query_vector)), int(top_k)]
+    price_filter = ""
+    if max_price is not None:
+        price_filter = "AND listing_id IN (SELECT id FROM listing_descriptions WHERE price BETWEEN 1 AND ?)"
+        params.append(max_price)
+
     rows = conn.execute(
         f"""
         SELECT hits.listing_id AS id,
@@ -236,12 +248,12 @@ def search(conn: sqlite3.Connection, query_vector: Sequence[float], top_k: int =
         FROM (
             SELECT listing_id, distance
             FROM {EMBEDDINGS_TABLE}
-            WHERE embedding MATCH ? AND k = ?
+            WHERE embedding MATCH ? AND k = ? {price_filter}
         ) AS hits
         JOIN listing_descriptions AS d ON d.id = hits.listing_id
         ORDER BY hits.distance
         """,
-        (sqlite_vec.serialize_float32(list(query_vector)), int(top_k)),
+        params,
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -287,7 +299,6 @@ def _ensure_state_table(conn: sqlite3.Connection) -> None:
     conn.execute(
         f"CREATE TABLE IF NOT EXISTS {META_TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
-    conn.commit()
 
 
 def _read_meta(conn: sqlite3.Connection) -> dict[str, str]:
@@ -320,7 +331,6 @@ def _reset_index(conn: sqlite3.Connection, model: str, dim: int) -> None:
                  f"listing_id TEXT PRIMARY KEY, embedding float[{dim}] distance_metric=cosine)")
     conn.execute(f"DELETE FROM {STATE_TABLE}")
     _write_meta(conn, model, dim)
-    conn.commit()
 
 
 def _delete_ids(conn: sqlite3.Connection, ids: Sequence[str], chunk_size: int = 500) -> int:
@@ -330,6 +340,4 @@ def _delete_ids(conn: sqlite3.Connection, ids: Sequence[str], chunk_size: int = 
         placeholders = ",".join("?" for _ in chunk)
         conn.execute(f"DELETE FROM {EMBEDDINGS_TABLE} WHERE listing_id IN ({placeholders})", chunk)
         conn.execute(f"DELETE FROM {STATE_TABLE} WHERE listing_id IN ({placeholders})", chunk)
-    if ids:
-        conn.commit()
     return len(ids)

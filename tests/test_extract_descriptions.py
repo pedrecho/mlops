@@ -3,11 +3,13 @@ import sqlite3
 import sys
 
 import pandas as pd
+import pytest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT_DIR)
 
 import extract_descriptions as ed  # noqa: E402
+from evaluate_search import evaluate
 
 HEADER = [
     "picture-image src",
@@ -175,9 +177,63 @@ def test_vector_store_search_returns_nearest(tmp_path, monkeypatch):
         )
         rows = ed.vector_store.search(conn, [0.9, 0.1], top_k=2)
         assert ed.vector_store.stats(conn) == {"documents": 2, "model": "test-embed", "dim": 2}
+        affordable = ed.vector_store.search(conn, [0.0, 1.0], top_k=1, max_price=9_000_000)
+        assert [row["id"] for row in affordable] == ["1"]
     finally:
         conn.close()
 
     assert [row["id"] for row in rows] == ["1", "2"]
     assert rows[0]["description"] == "Квартира рядом с парком"
     assert rows[0]["distance"] < rows[1]["distance"]
+
+
+def test_snapshot_is_atomic_and_removes_missing_cards(tmp_path, monkeypatch):
+    xlsx = tmp_path / "domclick.xlsx"
+    _write_xlsx(xlsx)
+    first, = ed.extract_listings_from_file(str(xlsx))
+    second = {**first, "id": "222", "description": "У метро"}
+    db_path = str(tmp_path / "listings.db")
+
+    def embed(texts, **kwargs):
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(ed.vector_store, "embed_texts", embed)
+    ed.index_embeddings([first, second], db_path, "test-model", None)
+
+    def offline(*args, **kwargs):
+        raise ed.vector_store.VectorStoreError("offline")
+
+    monkeypatch.setattr(ed.vector_store, "embed_texts", offline)
+    changed = {**first, "description": "Обновление"}
+    with pytest.raises(ed.vector_store.VectorStoreError):
+        ed.index_embeddings([changed], db_path, "test-model", None)
+    with sqlite3.connect(db_path) as conn:
+        saved = dict(conn.execute("SELECT id, description FROM listing_descriptions"))
+        assert saved == {first["id"]: first["description"], "222": "У метро"}
+        assert ed.vector_store.stats(conn)["documents"] == 2
+
+    monkeypatch.setattr(ed.vector_store, "embed_texts", embed)
+    stats = ed.index_embeddings([changed], db_path, "test-model", None)
+    assert stats["removed"] == stats["indexed"] == 1
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id FROM listing_descriptions").fetchall() == [("111",)]
+        assert ed.vector_store.stats(conn)["documents"] == 1
+
+
+def test_retrieval_evaluation_excludes_ambiguous_addresses(tmp_path, monkeypatch):
+    xlsx = tmp_path / "domclick.xlsx"
+    _write_xlsx(xlsx)
+    first, = ed.extract_listings_from_file(str(xlsx))
+    listings = [first, {**first, "id": "2"}, {**first, "id": "3", "address": "Москва, Мира, 1"}]
+    db_path = str(tmp_path / "listings.db")
+
+    def embed(texts, **kwargs):
+        return [[1.0, 0.0] if "Мира" in text else [0.0, 1.0] for text in texts]
+
+    monkeypatch.setattr(ed.vector_store, "embed_texts", embed)
+    ed.index_embeddings(listings, db_path, "test-model", None)
+    conn = ed.vector_store.connect(db_path)
+    try:
+        assert evaluate(conn, "test-model", None, top_k=1) == (1, 1)
+    finally:
+        conn.close()
