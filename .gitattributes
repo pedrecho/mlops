@@ -1,5 +1,5 @@
 *.py text eol=lf
-*.dvc text eol=lf
+*.dvc text
 dvc.yaml text eol=lf
-dvc.lock text eol=lf
+dvc.lock text
 *.xlsx binary
